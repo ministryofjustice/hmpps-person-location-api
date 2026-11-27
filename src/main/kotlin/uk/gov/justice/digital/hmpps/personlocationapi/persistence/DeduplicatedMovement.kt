@@ -47,7 +47,7 @@ internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<Deduplicate
       externalReference = duplicates.firstOrNull { it.scheduleReference != null }?.scheduleReference,
       legacyBookingIds = duplicates.mapNotNull { it.legacyIds?.first }.toSet(),
     )
-  }.sortedBy { it.occurredAt }
+  }.sortedWith(compareBy({ it.occurredAt }, { it.movementType != ExternalMovement.Type.ARRIVAL }))
 
 internal fun List<DeduplicatedMovement>.projectIntervals(effectiveRefreshFrom: LocalDateTime?): List<TargetInterval> = mapIndexedNotNull { idx, current ->
   val next = getOrNull(idx + 1)
@@ -205,7 +205,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
       ExternalMovement.Type.DEPARTURE -> {
         if (origin is Prison) {
           val canRelease = if (journeyType == ExternalJourney.Type.RELEASE) {
-            shouldProcessRelease(index, reason, currentStay)
+            shouldProcessRelease(index, reason, currentStay, currentEpisode)
           } else {
             true
           }
@@ -214,7 +214,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
             currentStay?.apply {
               departedAt = occurredAt
               status = PrisonStay.Status.RELEASED
-              if (arrivedAt.isEqual(departedAt)) {
+              if (!arrivedAt.isBefore(departedAt)) {
                 stays.remove(this)
               }
             }
@@ -227,7 +227,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
                 concludedAt = occurredAt
                 status =
                   if (reason is CodedReason && reason.isDeceased()) CustodialEpisode.Status.DECEASED else CustodialEpisode.Status.COMPLETED
-                if (commencedAt.isEqual(concludedAt)) {
+                if (!commencedAt.isBefore(concludedAt)) {
                   episodes.remove(this)
                 }
                 currentEpisode = null
@@ -236,7 +236,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
 
             currentJourney?.apply {
               concludedAt = occurredAt
-              if (commencedAt.isEqual(concludedAt)) {
+              if (!commencedAt.isBefore(concludedAt)) {
                 journeys.remove(this)
               }
             }
@@ -255,7 +255,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
               if (journeyType == ExternalJourney.Type.TRANSFER) {
                 departedAt = occurredAt
                 status = PrisonStay.Status.TRANSFERRED_OUT
-                if (arrivedAt.isEqual(departedAt)) {
+                if (!arrivedAt.isBefore(departedAt)) {
                   stays.remove(this)
                 }
                 currentStay = null
@@ -279,7 +279,10 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
         currentJourney?.apply {
           this.concludedAt = occurredAt
           this.destination = destination ?: this.destination
-          if (commencedAt.isEqual(concludedAt)) {
+          if (!commencedAt.isBefore(concludedAt) ||
+            (origin is Prison && !origin.isRealPrison()) ||
+            (destination is Prison && !destination.isRealPrison())
+          ) {
             journeys.remove(this)
           }
         }
@@ -303,7 +306,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
             currentStay?.apply {
               departedAt = occurredAt
               status = PrisonStay.Status.TRANSFERRED_OUT
-              if (arrivedAt.isEqual(departedAt)) {
+              if (!arrivedAt.isBefore(departedAt)) {
                 stays.remove(this)
               }
             }
@@ -327,6 +330,7 @@ private fun List<DeduplicatedMovement>.shouldProcessRelease(
   index: Int,
   reason: MovementReason,
   currentStay: TargetStay?,
+  currentEpisode: TargetEpisode?,
 ): Boolean {
   if (!reason.isForMerge()) {
     return true
@@ -334,12 +338,23 @@ private fun List<DeduplicatedMovement>.shouldProcessRelease(
 
   val movement = this[index]
   val hasNoLaterMovement = index == lastIndex
-  val hasOpenStay = currentStay != null && currentStay.departedAt == null
-  val matchesCurrentStayBooking = currentStay != null &&
-    movement.legacyBookingIds.isNotEmpty() &&
-    movement.legacyBookingIds.any { it in currentStay.legacyBookingIds }
+  if (!hasNoLaterMovement || movement.legacyBookingIds.isEmpty()) {
+    return false
+  }
 
-  return hasOpenStay && matchesCurrentStayBooking && hasNoLaterMovement
+  if (currentStay != null && currentStay.departedAt == null) {
+    return currentStay.legacyBookingIds.containsAll(movement.legacyBookingIds)
+  }
+
+  if (currentEpisode != null) {
+    val episodeBookingIds = subList(0, index)
+      .filter { !it.occurredAt.isBefore(currentEpisode.commencedAt) }
+      .flatMap { it.legacyBookingIds }
+      .toSet()
+    return episodeBookingIds.containsAll(movement.legacyBookingIds)
+  }
+
+  return false
 }
 
 private fun MovementReason.isForMerge() = (this is CodedReason && isMergeReason())

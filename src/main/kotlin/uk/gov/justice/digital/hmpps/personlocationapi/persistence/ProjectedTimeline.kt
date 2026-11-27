@@ -34,7 +34,9 @@ data class TargetJourney(
   var concludedAt: LocalDateTime? = null,
   var destination: Location? = null,
   var externalReference: ExternalReference? = null,
-)
+) {
+  fun isValid() = (concludedAt == null || !commencedAt.isBefore(concludedAt)) && origin.isRealPrison() && (destination !is Prison || destination!!.isRealPrison())
+}
 
 data class TargetStay(
   val prisonCode: String,

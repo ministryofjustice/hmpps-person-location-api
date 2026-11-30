@@ -40,6 +40,11 @@ class RefreshIntervalsIntTest(
   ExternalMovementOperations by moveOps {
 
   @Test
+  fun `local test`() {
+    refresh.execute(RefreshPersonMovementIntervals("A2577CD"))
+  }
+
+  @Test
   fun `can correctly add new stays and episodes for single series`() {
     val personIdentifier = personIdentifier()
     val start = LocalDate.now().atTime(10, 0).minusDays(14)
@@ -1163,13 +1168,13 @@ class RefreshIntervalsIntTest(
     with(stays.single()) {
       assertThat(prisonCode).isEqualTo(prison.code)
       assertThat(arrivedAt).isEqualTo(firstArrivalTime)
-      assertThat(departedAt).isEqualTo(secondReleaseTime)
+      assertThat(departedAt).isEqualTo(firstReleaseTime)
       assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
     }
 
     val episode = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier).single()
     assertThat(episode.commencedAt).isEqualTo(firstArrivalTime)
-    assertThat(episode.concludedAt).isEqualTo(secondReleaseTime)
+    assertThat(episode.concludedAt).isEqualTo(firstReleaseTime)
     assertThat(episode.status).isEqualTo(CustodialEpisode.Status.COMPLETED)
   }
 
@@ -1763,6 +1768,416 @@ class RefreshIntervalsIntTest(
       assertThat(concludedAt).isEqualTo(mergeTimestamp)
       assertThat(origin).isEqualTo(prisonOne.code)
       assertThat(destination).isEqualTo(prisonTwo.code)
+    }
+  }
+
+  @Test
+  fun `creates new final episode when amended release and trailing return occur`() {
+    val personIdentifier = personIdentifier()
+    val start = LocalDateTime.of(2023, 3, 10, 17, 0)
+    val series = givenSeries(custodialSeries(personIdentifier, openedAt = start, legacyId = newId()))
+    val prisonOne = prison()
+    val prisonTwo = prison()
+    val prisonThree = prison()
+
+    val admission = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("I", "Imprisonment Without Option"),
+        destination = prisonOne,
+        occurredAt = start,
+        legacyId = "${series.legacyId}_1",
+      ),
+    )
+    val trDepOne = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.TRANSFER,
+        reason = CodedReason("NOTR", "Normal Transfer"),
+        origin = prisonOne,
+        destination = prisonTwo,
+        occurredAt = LocalDateTime.of(2023, 3, 21, 12, 30),
+        legacyId = "${series.legacyId}_2",
+      ),
+    )
+    val trArrTwo = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("INT", "Transfer In from Other Establishment"),
+        origin = prisonOne,
+        destination = prisonTwo,
+        occurredAt = LocalDateTime.of(2023, 3, 21, 14, 30),
+        legacyId = "${series.legacyId}_3",
+      ),
+    )
+    val trDepTwo = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.TRANSFER,
+        reason = CodedReason("NOTR", "Normal Transfer"),
+        origin = prisonTwo,
+        destination = prisonThree,
+        occurredAt = LocalDateTime.of(2023, 10, 20, 11, 30),
+        legacyId = "${series.legacyId}_4",
+      ),
+    )
+    val trArrThree = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("INT", "Transfer In from Other Establishment"),
+        origin = prisonTwo,
+        destination = prisonThree,
+        occurredAt = LocalDateTime.of(2023, 10, 20, 15, 0),
+        legacyId = "${series.legacyId}_5",
+      ),
+    )
+    val originalRelease = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("CR", "CONDITIONAL RELEASE"),
+        origin = prisonThree,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2023, 12, 13, 10, 0),
+        legacyId = "${series.legacyId}_6",
+      ),
+    )
+    val amendedRelease = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("HR", "HDC Conditional Release"),
+        origin = prisonThree,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2023, 12, 20, 19, 30, 13),
+        legacyId = "${series.legacyId}_8",
+      ),
+    )
+    val outOfOrderAdmission = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("R", "Returns"),
+        origin = SimpleLocation("208 Lewisham High Street"),
+        destination = prisonThree,
+        occurredAt = LocalDateTime.of(2023, 12, 20, 19, 30, 20),
+        legacyId = "${series.legacyId}_7",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(4)
+    with(stays[0]) {
+      assertThat(prisonCode).isEqualTo(prisonOne.code)
+      assertThat(arrivedAt).isEqualTo(admission.occurredAt)
+      assertThat(departedAt).isEqualTo(trDepOne.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.TRANSFERRED_OUT)
+    }
+    with(stays[1]) {
+      assertThat(prisonCode).isEqualTo(prisonTwo.code)
+      assertThat(arrivedAt).isEqualTo(trArrTwo.occurredAt)
+      assertThat(departedAt).isEqualTo(trDepTwo.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.TRANSFERRED_OUT)
+    }
+    with(stays[2]) {
+      assertThat(prisonCode).isEqualTo(prisonThree.code)
+      assertThat(arrivedAt).isEqualTo(trArrThree.occurredAt)
+      assertThat(departedAt).isEqualTo(originalRelease.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+    with(stays[3]) {
+      assertThat(prisonCode).isEqualTo(prisonThree.code)
+      assertThat(arrivedAt).isEqualTo(amendedRelease.occurredAt)
+      assertThat(departedAt).isEqualTo(outOfOrderAdmission.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier).reversed()
+    assertThat(episodes).hasSize(2)
+    with(episodes.first()) {
+      assertThat(commencedAt).isEqualTo(admission.occurredAt)
+      assertThat(concludedAt).isEqualTo(originalRelease.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+    with(episodes.last()) {
+      assertThat(commencedAt).isEqualTo(amendedRelease.occurredAt)
+      assertThat(concludedAt).isEqualTo(outOfOrderAdmission.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+
+    val journeys = journeyRepository.findAllByPersonIdentifierOrderByCommencedAtAsc(personIdentifier)
+    assertThat(journeys).hasSize(2)
+    assertThat(journeys.map { it.type }).containsExactly(
+      ExternalJourney.Type.TRANSFER,
+      ExternalJourney.Type.TRANSFER,
+    )
+  }
+
+  @Test
+  fun `closes episode when an earlier overlapping booking was abandoned without a release`() {
+    val personIdentifier = personIdentifier()
+    val prisonOne = prison()
+    val prisonTwo = prison()
+
+    // Episode 1: Two overlapping bookings arrive together, one is abandoned after transfer
+    val ep1Start = LocalDateTime.of(2010, 2, 11, 15, 50)
+    val primarySeries = givenSeries(custodialSeries(personIdentifier, openedAt = ep1Start, legacyId = newId()))
+    val abandonedSeries = givenSeries(custodialSeries(personIdentifier, openedAt = ep1Start, legacyId = newId()))
+
+    val ep1Admission = givenMovement(
+      externalMovement(
+        primarySeries,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("I", "Imprisonment Without Option"),
+        destination = prisonOne,
+        occurredAt = ep1Start,
+        legacyId = "${primarySeries.legacyId}_1",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        abandonedSeries,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("I", "Imprisonment Without Option"),
+        destination = prisonOne,
+        occurredAt = ep1Start,
+        legacyId = "${abandonedSeries.legacyId}_1",
+      ),
+    )
+    val trDep = givenMovement(
+      externalMovement(
+        primarySeries,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.TRANSFER,
+        reason = CodedReason("NOTR", "Normal Transfer"),
+        origin = prisonOne,
+        destination = prisonTwo,
+        occurredAt = LocalDateTime.of(2011, 4, 28, 10, 0),
+        legacyId = "${primarySeries.legacyId}_2",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        abandonedSeries,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.TRANSFER,
+        reason = CodedReason("NOTR", "Normal Transfer"),
+        origin = prisonOne,
+        destination = prisonTwo,
+        occurredAt = LocalDateTime.of(2011, 4, 28, 11, 0),
+        legacyId = "${abandonedSeries.legacyId}_3",
+      ),
+    )
+    val trArr = givenMovement(
+      externalMovement(
+        primarySeries,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("INT", "Transfer In from Other Establishment"),
+        origin = prisonOne,
+        destination = prisonTwo,
+        occurredAt = LocalDateTime.of(2011, 5, 3, 9, 30),
+        legacyId = "${primarySeries.legacyId}_3",
+      ),
+    )
+    val ep1Release = givenMovement(
+      externalMovement(
+        primarySeries,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("CR", "CONDITIONAL RELEASE"),
+        origin = prisonTwo,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2012, 11, 9, 9, 0),
+        legacyId = "${primarySeries.legacyId}_4",
+      ),
+    )
+
+    // Episode 2: Subsequent booking with recall and post-recall release
+    val ep2Start = LocalDateTime.of(2024, 7, 22, 18, 0)
+    val laterSeries = givenSeries(custodialSeries(personIdentifier, openedAt = ep2Start, legacyId = newId()))
+
+    val ep2Admission = givenMovement(
+      externalMovement(
+        laterSeries,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("V", "Convicted Unsentenced"),
+        destination = prisonOne,
+        occurredAt = ep2Start,
+        legacyId = "${laterSeries.legacyId}_1",
+      ),
+    )
+    val ep2InitialRelease = givenMovement(
+      externalMovement(
+        laterSeries,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("CR", "CONDITIONAL RELEASE"),
+        origin = prisonOne,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2025, 3, 20, 10, 15),
+        legacyId = "${laterSeries.legacyId}_2",
+      ),
+    )
+    val ep3Recall = givenMovement(
+      externalMovement(
+        laterSeries,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("L", "Licence Revokee"),
+        destination = prisonOne,
+        occurredAt = LocalDateTime.of(2025, 12, 1, 13, 46),
+        legacyId = "${laterSeries.legacyId}_3",
+      ),
+    )
+    val ep3Release = givenMovement(
+      externalMovement(
+        laterSeries,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("PD", "Post Recall Release"),
+        origin = prisonOne,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2025, 12, 23, 10, 18),
+        legacyId = "${laterSeries.legacyId}_4",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(4)
+    with(stays[0]) {
+      assertThat(prisonCode).isEqualTo(prisonOne.code)
+      assertThat(arrivedAt).isEqualTo(ep1Admission.occurredAt)
+      assertThat(departedAt).isEqualTo(trDep.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.TRANSFERRED_OUT)
+    }
+    with(stays[1]) {
+      assertThat(prisonCode).isEqualTo(prisonTwo.code)
+      assertThat(arrivedAt).isEqualTo(trArr.occurredAt)
+      assertThat(departedAt).isEqualTo(ep1Release.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+    with(stays[2]) {
+      assertThat(prisonCode).isEqualTo(prisonOne.code)
+      assertThat(arrivedAt).isEqualTo(ep2Admission.occurredAt)
+      assertThat(departedAt).isEqualTo(ep2InitialRelease.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+    with(stays[3]) {
+      assertThat(prisonCode).isEqualTo(prisonOne.code)
+      assertThat(arrivedAt).isEqualTo(ep3Recall.occurredAt)
+      assertThat(departedAt).isEqualTo(ep3Release.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier).reversed()
+    assertThat(episodes).hasSize(3)
+    with(episodes[0]) {
+      assertThat(commencedAt).isEqualTo(ep1Admission.occurredAt)
+      assertThat(concludedAt).isEqualTo(ep1Release.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+    with(episodes[1]) {
+      assertThat(commencedAt).isEqualTo(ep2Admission.occurredAt)
+      assertThat(concludedAt).isEqualTo(ep2InitialRelease.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+    with(episodes[2]) {
+      assertThat(commencedAt).isEqualTo(ep3Recall.occurredAt)
+      assertThat(concludedAt).isEqualTo(ep3Release.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+  }
+
+  @Test
+  fun `opens new episode and stay when release is closely followed by readmission on same booking`() {
+    val personIdentifier = personIdentifier()
+    val start = LocalDateTime.of(2024, 5, 10, 10, 0)
+    val series = givenSeries(custodialSeries(personIdentifier, openedAt = start, legacyId = newId()))
+    val prison = prison()
+
+    val admission = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("I", "Imprisonment Without Option"),
+        destination = prison,
+        occurredAt = start,
+        legacyId = "${series.legacyId}_1",
+      ),
+    )
+    val mistakenRelease = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("CR", "CONDITIONAL RELEASE"),
+        origin = prison,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = LocalDateTime.of(2024, 5, 10, 14, 0),
+        legacyId = "${series.legacyId}_2",
+      ),
+    )
+    val readmission = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("R", "Returns"),
+        origin = SimpleLocation("OUTSIDE"),
+        destination = prison,
+        occurredAt = LocalDateTime.of(2024, 5, 10, 14, 30),
+        legacyId = "${series.legacyId}_3",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(2)
+    with(stays[0]) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(admission.occurredAt)
+      assertThat(departedAt).isEqualTo(mistakenRelease.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+    with(stays[1]) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(readmission.occurredAt)
+      assertThat(departedAt).isNull()
+      assertThat(status).isEqualTo(PrisonStay.Status.RESIDENT)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier).reversed()
+    assertThat(episodes).hasSize(2)
+    with(episodes[0]) {
+      assertThat(commencedAt).isEqualTo(admission.occurredAt)
+      assertThat(concludedAt).isEqualTo(mistakenRelease.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+    with(episodes[1]) {
+      assertThat(commencedAt).isEqualTo(readmission.occurredAt)
+      assertThat(concludedAt).isNull()
+      assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
     }
   }
 }

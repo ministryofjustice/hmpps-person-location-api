@@ -197,74 +197,128 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
   var currentEpisode: TargetEpisode? = null
   var currentStay: TargetStay? = null
   var currentJourney: TargetJourney? = null
+  val openBookings = mutableSetOf<Long>()
 
   for (index in indices) {
-    val (occurredAt, movementType, journeyType, origin, destination, reason, externalReference, legacyBookingIds) = this[index]
+    val movement = this[index]
+    val (occurredAt, movementType, journeyType, origin, destination, reason, externalReference, legacyBookingIds) = movement
 
     when (movementType) {
       ExternalMovement.Type.DEPARTURE -> {
-        if (origin is Prison) {
-          val canRelease = if (journeyType == ExternalJourney.Type.RELEASE) {
-            shouldProcessRelease(index, reason, currentStay, currentEpisode)
-          } else {
-            true
+        if (
+          journeyType == ExternalJourney.Type.RELEASE &&
+          (origin is Prison || currentStay != null || currentEpisode != null || stays.lastOrNull()?.legacyBookingIds?.any { it in legacyBookingIds } == true)
+        ) {
+          openBookings.removeAll(legacyBookingIds)
+
+          val hasOtherOpenBooking = openBookings.isNotEmpty()
+          val hasImmediateCrossBookingAdmission = origin is Prison &&
+            (
+              getOrNull(index + 1)?.let { next ->
+                next.movementType == ExternalMovement.Type.ARRIVAL &&
+                  (next.destination as? Prison)?.code == origin.code &&
+                  next.legacyBookingIds.isNotEmpty() &&
+                  legacyBookingIds.isNotEmpty() &&
+                  (next.legacyBookingIds - legacyBookingIds).isNotEmpty() &&
+                  next.occurredAt.toLocalDate() == occurredAt.toLocalDate()
+              } ?: false
+              )
+
+          val shouldCloseCustody = when {
+            hasOtherOpenBooking || hasImmediateCrossBookingAdmission -> false
+
+            reason.isForMerge() -> {
+              index == lastIndex &&
+                legacyBookingIds.isNotEmpty() &&
+                (
+                  (currentStay != null && currentStay.legacyBookingIds.containsAll(legacyBookingIds)) ||
+                    (
+                      currentStay == null &&
+                        currentEpisode != null &&
+                        subList(0, index)
+                          .filter { !it.occurredAt.isBefore(currentEpisode.commencedAt) }
+                          .flatMap { it.legacyBookingIds }
+                          .toSet()
+                          .containsAll(legacyBookingIds)
+                      )
+                  )
+            }
+
+            else -> true
           }
 
-          if (journeyType == ExternalJourney.Type.RELEASE && canRelease) {
-            currentStay?.apply {
+          if (shouldCloseCustody) {
+            val targetStay = currentStay ?: stays.lastOrNull()?.takeIf { lastStay ->
+              lastStay.status == PrisonStay.Status.RELEASED &&
+                (origin as? Prison)?.code == lastStay.prisonCode &&
+                lastStay.legacyBookingIds.any { it in legacyBookingIds }
+            }
+            val targetEpisode = currentEpisode ?: episodes.lastOrNull()?.takeIf { lastEp ->
+              lastEp.status == CustodialEpisode.Status.COMPLETED &&
+                targetStay != null
+            }
+
+            targetStay?.apply {
               departedAt = occurredAt
               status = PrisonStay.Status.RELEASED
-              if (!arrivedAt.isBefore(departedAt)) {
+              if (arrivedAt.isEqual(departedAt)) {
                 stays.remove(this)
               }
             }
             currentStay = null
 
-            currentEpisode?.apply {
-              if (reason is CodedReason && (reason.isAbscondedOrEscaped())) {
+            currentJourney?.apply {
+              concludedAt = occurredAt
+              if (commencedAt.isEqual(concludedAt)) {
+                journeys.remove(this)
+              }
+            }
+            currentJourney = null
+
+            targetEpisode?.apply {
+              if (reason is CodedReason && reason.isAbscondedOrEscaped()) {
+                concludedAt = null
                 status = CustodialEpisode.Status.UNLAWFULLY_AT_LARGE
+                currentEpisode = this
               } else {
                 concludedAt = occurredAt
-                status =
-                  if (reason is CodedReason && reason.isDeceased()) CustodialEpisode.Status.DECEASED else CustodialEpisode.Status.COMPLETED
-                if (!commencedAt.isBefore(concludedAt)) {
+                status = if (reason is CodedReason && reason.isDeceased()) {
+                  CustodialEpisode.Status.DECEASED
+                } else {
+                  CustodialEpisode.Status.COMPLETED
+                }
+                if (commencedAt.isEqual(concludedAt)) {
                   episodes.remove(this)
                 }
                 currentEpisode = null
               }
             }
-
-            currentJourney?.apply {
-              concludedAt = occurredAt
-              if (!commencedAt.isBefore(concludedAt)) {
-                journeys.remove(this)
-              }
-            }
-            currentJourney = null
-          } else if (journeyType != ExternalJourney.Type.RELEASE) {
-            if (currentJourney == null && (destination !is Prison || destination.isRealPrison())) {
-              currentJourney = TargetJourney(
-                commencedAt = occurredAt,
-                journeyType = journeyType,
-                origin = origin,
-                destination = destination,
-                externalReference = externalReference,
-              ).also { journeys.add(it) }
-            }
-            currentStay?.apply {
-              if (journeyType == ExternalJourney.Type.TRANSFER) {
-                departedAt = occurredAt
-                status = PrisonStay.Status.TRANSFERRED_OUT
-                if (!arrivedAt.isBefore(departedAt)) {
-                  stays.remove(this)
-                }
-                currentStay = null
-              } else {
-                status = PrisonStay.Status.IN_TRANSIT_EXTERNAL
-              }
-            }
-            currentEpisode?.status = CustodialEpisode.Status.TEMPORARY_ABSENCE
           }
+        } else if (origin is Prison) {
+          openBookings.addAll(legacyBookingIds)
+
+          if (currentJourney == null && (destination !is Prison || destination.isRealPrison())) {
+            currentJourney = TargetJourney(
+              commencedAt = occurredAt,
+              journeyType = journeyType,
+              origin = origin,
+              destination = destination,
+              externalReference = externalReference,
+            ).also { journeys.add(it) }
+          }
+          currentStay?.apply {
+            if (journeyType == ExternalJourney.Type.TRANSFER) {
+              departedAt = occurredAt
+              status = PrisonStay.Status.TRANSFERRED_OUT
+              if (arrivedAt.isEqual(departedAt)) {
+                stays.remove(this)
+              }
+              currentStay = null
+            } else {
+              status = PrisonStay.Status.IN_TRANSIT_EXTERNAL
+            }
+          }
+          currentEpisode?.status = CustodialEpisode.Status.TEMPORARY_ABSENCE
         }
       }
 
@@ -279,17 +333,24 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
         currentJourney?.apply {
           this.concludedAt = occurredAt
           this.destination = destination ?: this.destination
-          if (!commencedAt.isBefore(concludedAt) ||
-            (origin is Prison && !origin.isRealPrison()) ||
-            (destination is Prison && !destination.isRealPrison())
-          ) {
+          if (commencedAt.isEqual(concludedAt)) {
             journeys.remove(this)
           }
         }
         currentJourney = null
 
         if (destination is Prison) {
+          val isTrailingReleaseAmendmentArrival = currentEpisode == null &&
+            index == lastIndex &&
+            getOrNull(index - 1)?.let { prev ->
+              prev.movementType == ExternalMovement.Type.DEPARTURE &&
+                prev.journeyType == ExternalJourney.Type.RELEASE &&
+                prev.occurredAt.toLocalDate() == occurredAt.toLocalDate() &&
+                prev.legacyBookingIds.any { it in legacyBookingIds }
+            } == true
+
           val canStartEpisode = currentEpisode == null &&
+            !isTrailingReleaseAmendmentArrival &&
             destination.isRealPrison() &&
             journeyType !in setOf(
               ExternalJourney.Type.TEMPORARY_ABSENCE,
@@ -302,11 +363,15 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
             currentEpisode?.status = CustodialEpisode.Status.ACTIVE
           }
 
+          if (currentEpisode != null) {
+            openBookings.addAll(legacyBookingIds)
+          }
+
           if (currentEpisode != null && (currentStay == null || currentStay.prisonCode != destination.code)) {
             currentStay?.apply {
               departedAt = occurredAt
               status = PrisonStay.Status.TRANSFERRED_OUT
-              if (!arrivedAt.isBefore(departedAt)) {
+              if (arrivedAt.isEqual(departedAt)) {
                 stays.remove(this)
               }
             }
@@ -324,37 +389,6 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
   }
 
   return ProjectedTimeline(episodes, stays, journeys)
-}
-
-private fun List<DeduplicatedMovement>.shouldProcessRelease(
-  index: Int,
-  reason: MovementReason,
-  currentStay: TargetStay?,
-  currentEpisode: TargetEpisode?,
-): Boolean {
-  if (!reason.isForMerge()) {
-    return true
-  }
-
-  val movement = this[index]
-  val hasNoLaterMovement = index == lastIndex
-  if (!hasNoLaterMovement || movement.legacyBookingIds.isEmpty()) {
-    return false
-  }
-
-  if (currentStay != null && currentStay.departedAt == null) {
-    return currentStay.legacyBookingIds.containsAll(movement.legacyBookingIds)
-  }
-
-  if (currentEpisode != null) {
-    val episodeBookingIds = subList(0, index)
-      .filter { !it.occurredAt.isBefore(currentEpisode.commencedAt) }
-      .flatMap { it.legacyBookingIds }
-      .toSet()
-    return episodeBookingIds.containsAll(movement.legacyBookingIds)
-  }
-
-  return false
 }
 
 private fun MovementReason.isForMerge() = (this is CodedReason && isMergeReason())

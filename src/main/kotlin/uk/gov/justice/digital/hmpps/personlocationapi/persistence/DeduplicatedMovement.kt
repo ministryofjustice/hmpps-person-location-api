@@ -184,6 +184,8 @@ internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<Deduplicate
     val isReleaseThenTrailingArrival =
       first.movementType == ExternalMovement.Type.DEPARTURE &&
         first.journeyType == ExternalJourney.Type.RELEASE &&
+        !first.reason.isForMerge() &&
+        first.origin is Prison &&
         second.movementType == ExternalMovement.Type.ARRIVAL &&
         i + 1 == reordered.lastIndex &&
         first.occurredAt.toLocalDate() == second.occurredAt.toLocalDate() &&
@@ -232,28 +234,40 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
         if (journeyType == ExternalJourney.Type.RELEASE && (origin is Prison || currentStay != null || currentEpisode != null)) {
           openBookings.removeAll(legacyBookingIds)
 
-          val remainingBookingIds = subList(index + 1, size)
+          val episodeStart = currentEpisode?.commencedAt
+          val remainingEpisodeMovements = subList(index + 1, size).filter { next ->
+            episodeStart == null || !next.occurredAt.isBefore(episodeStart)
+          }
+          val activeRemainingMovements = if (!reason.isForMerge()) {
+            remainingEpisodeMovements.filterNot { next ->
+              next.movementType == ExternalMovement.Type.DEPARTURE &&
+                next.journeyType == ExternalJourney.Type.RELEASE &&
+                next.reason.isForMerge()
+            }
+          } else {
+            remainingEpisodeMovements
+          }
+          val remainingBookingIds = activeRemainingMovements
             .flatMapTo(mutableSetOf()) { it.legacyBookingIds }
           openBookings.retainAll(remainingBookingIds)
 
           val hasOtherOpenBooking = openBookings.isNotEmpty()
+          val episodeBookingIds = currentEpisode?.let { ep ->
+            subList(0, index)
+              .filter { !it.occurredAt.isBefore(ep.commencedAt) }
+              .flatMapTo(mutableSetOf()) { it.legacyBookingIds }
+          }.orEmpty()
+
           val shouldCloseCustody = when {
             hasOtherOpenBooking -> false
 
             reason.isForMerge() -> {
               index == lastIndex &&
                 legacyBookingIds.isNotEmpty() &&
+                currentEpisode != null &&
                 (
                   (currentStay != null && currentStay.legacyBookingIds.containsAll(legacyBookingIds)) ||
-                    (
-                      currentStay == null &&
-                        currentEpisode != null &&
-                        subList(0, index)
-                          .filter { !it.occurredAt.isBefore(currentEpisode.commencedAt) }
-                          .flatMap { it.legacyBookingIds }
-                          .toSet()
-                          .containsAll(legacyBookingIds)
-                      )
+                    episodeBookingIds.containsAll(legacyBookingIds)
                   )
             }
 

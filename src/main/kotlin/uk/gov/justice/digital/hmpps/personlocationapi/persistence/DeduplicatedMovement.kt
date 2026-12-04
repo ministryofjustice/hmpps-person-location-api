@@ -23,8 +23,10 @@ data class DeduplicatedMovement(
   val destination: Location?,
   val reason: MovementReason,
   val externalReference: ExternalReference?,
-  val legacyBookingIds: Set<Long>,
+  val legacyIds: Set<BookingIdSequence>,
 )
+
+data class BookingIdSequence(val bookingId: Long, val sequence: Int)
 
 private fun Location?.priority(): Int = when (this) {
   is Prison -> 1
@@ -45,7 +47,7 @@ internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<Deduplicate
       reason = duplicates.map { it.reason }.distinct()
         .let { if (it.size > 1) HierarchicalReason(it.filterIsInstance<CodedReason>()) else it.single() },
       externalReference = duplicates.firstOrNull { it.scheduleReference != null }?.scheduleReference,
-      legacyBookingIds = duplicates.mapNotNull { it.legacyIds?.first }.toSet(),
+      legacyIds = duplicates.mapNotNull { d -> d.legacyIds?.let { BookingIdSequence(it.first, it.second) } }.toSet(),
     )
   }.sortedWith(compareBy({ it.occurredAt }, { it.movementType != ExternalMovement.Type.ARRIVAL }))
 
@@ -73,6 +75,14 @@ internal fun List<DeduplicatedMovement>.projectIntervals(effectiveRefreshFrom: L
 internal fun List<DeduplicatedMovement>.hasStrictAlternation(): Boolean {
   if (size <= 1) return true
   return zipWithNext().all { (first, second) -> first.movementType != second.movementType }
+}
+
+private fun DeduplicatedMovement.sharedBookingSequences(
+  other: DeduplicatedMovement,
+): List<Pair<BookingIdSequence, BookingIdSequence>> = legacyIds.flatMap { these ->
+  other.legacyIds
+    .filter { others -> others.bookingId == these.bookingId }
+    .map { others -> these to others }
 }
 
 internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<DeduplicatedMovement> {
@@ -181,6 +191,21 @@ internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<Deduplicate
   for (i in 0 until reordered.size - 1) {
     val first = reordered[i]
     val second = reordered[i + 1]
+
+    val sharedPairs = first.sharedBookingSequences(second)
+    val isOutOfOrderArrivalBeforeEarlierSeqRelease =
+      first.movementType == ExternalMovement.Type.ARRIVAL &&
+        second.movementType == ExternalMovement.Type.DEPARTURE &&
+        second.journeyType == ExternalJourney.Type.RELEASE &&
+        first.occurredAt.toLocalDate() == second.occurredAt.toLocalDate() &&
+        sharedPairs.any { (arrivalSeq, releaseSeq) -> releaseSeq.sequence < arrivalSeq.sequence }
+
+    if (isOutOfOrderArrivalBeforeEarlierSeqRelease) {
+      reordered[i] = second
+      reordered[i + 1] = first
+      continue
+    }
+
     val isReleaseThenTrailingArrival =
       first.movementType == ExternalMovement.Type.DEPARTURE &&
         first.journeyType == ExternalJourney.Type.RELEASE &&
@@ -189,11 +214,11 @@ internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<Deduplicate
         second.movementType == ExternalMovement.Type.ARRIVAL &&
         i + 1 == reordered.lastIndex &&
         first.occurredAt.toLocalDate() == second.occurredAt.toLocalDate() &&
-        first.legacyBookingIds.any { it in second.legacyBookingIds } &&
-        reordered.subList(0, i).any {
-          it.movementType == ExternalMovement.Type.DEPARTURE &&
-            it.journeyType == ExternalJourney.Type.RELEASE &&
-            it.legacyBookingIds.any { id -> id in first.legacyBookingIds }
+        first.legacyIds.any { these -> second.legacyIds.any { others -> others.bookingId == these.bookingId } } &&
+        reordered.subList(0, i).any { earlier ->
+          earlier.movementType == ExternalMovement.Type.DEPARTURE &&
+            earlier.journeyType == ExternalJourney.Type.RELEASE &&
+            earlier.legacyIds.any { these -> first.legacyIds.any { others -> others.bookingId == these.bookingId } }
         }
 
     if (isReleaseThenTrailingArrival) {
@@ -212,7 +237,7 @@ private fun DeduplicatedMovement.mergeWith(other: DeduplicatedMovement): Dedupli
   destination = destination ?: other.destination,
   origin = origin ?: other.origin,
   externalReference = externalReference ?: other.externalReference,
-  legacyBookingIds = legacyBookingIds + other.legacyBookingIds,
+  legacyIds = legacyIds + other.legacyIds,
 )
 
 internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
@@ -227,11 +252,13 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
 
   for (index in indices) {
     val movement = this[index]
-    val (occurredAt, movementType, journeyType, origin, destination, reason, externalReference, legacyBookingIds) = movement
+    val (occurredAt, movementType, journeyType, origin, destination, reason, externalReference, legacyIds) = movement
+    val legacyBookingIds = legacyIds.map { it.bookingId }.toSet()
 
     when (movementType) {
       ExternalMovement.Type.DEPARTURE -> {
         if (journeyType == ExternalJourney.Type.RELEASE && (origin is Prison || currentStay != null || currentEpisode != null)) {
+          val hadOtherOpenBooking = (openBookings - legacyBookingIds).isNotEmpty()
           openBookings.removeAll(legacyBookingIds)
 
           val episodeStart = currentEpisode?.commencedAt
@@ -247,22 +274,23 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
           } else {
             remainingEpisodeMovements
           }
-          val remainingBookingIds = activeRemainingMovements
-            .flatMapTo(mutableSetOf()) { it.legacyBookingIds }
+          val remainingBookingIds =
+            activeRemainingMovements.flatMapTo(mutableSetOf()) { m -> m.legacyIds.map { it.bookingId } }
           openBookings.retainAll(remainingBookingIds)
 
           val hasOtherOpenBooking = openBookings.isNotEmpty()
           val episodeBookingIds = currentEpisode?.let { ep ->
             subList(0, index)
               .filter { !it.occurredAt.isBefore(ep.commencedAt) }
-              .flatMapTo(mutableSetOf()) { it.legacyBookingIds }
+              .flatMapTo(mutableSetOf()) { m -> m.legacyIds.map { it.bookingId } }
           }.orEmpty()
 
           val shouldCloseCustody = when {
             hasOtherOpenBooking -> false
 
             reason.isForMerge() -> {
-              index == lastIndex &&
+              !hadOtherOpenBooking &&
+                index == lastIndex &&
                 legacyBookingIds.isNotEmpty() &&
                 currentEpisode != null &&
                 (

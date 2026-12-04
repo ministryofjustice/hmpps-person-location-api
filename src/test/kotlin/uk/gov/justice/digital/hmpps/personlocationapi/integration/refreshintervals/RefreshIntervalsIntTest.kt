@@ -2564,4 +2564,155 @@ class RefreshIntervalsIntTest(
       assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
     }
   }
+
+  @Test
+  fun `ignores MRG release when another booking is open in the same episode`() {
+    val personIdentifier = personIdentifier()
+    val prison = prison()
+
+    val arrivalTime = LocalDateTime.of(2026, 5, 27, 13, 15)
+    val mrgReleaseTime = LocalDateTime.of(2026, 5, 28, 15, 45)
+
+    val seriesOne = givenSeries(
+      custodialSeries(
+        personIdentifier,
+        openedAt = arrivalTime,
+        legacyId = newId(),
+      ),
+    )
+    val seriesTwo = givenSeries(
+      custodialSeries(
+        personIdentifier,
+        openedAt = arrivalTime,
+        legacyId = newId(),
+      ),
+    )
+
+    givenMovement(
+      externalMovement(
+        seriesOne,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("INTER", "Intermittent Custody"),
+        destination = prison,
+        occurredAt = arrivalTime,
+        legacyId = "${seriesOne.legacyId}_1",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        seriesTwo,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("INTER", "Intermittent Custody"),
+        destination = prison,
+        occurredAt = arrivalTime,
+        legacyId = "${seriesTwo.legacyId}_1",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        seriesOne,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("MRG", "Administrative Release due to Merge"),
+        origin = prison,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = mrgReleaseTime,
+        legacyId = "${seriesOne.legacyId}_2",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(1)
+    with(stays.single()) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(arrivalTime)
+      assertThat(departedAt).isNull()
+      assertThat(status).isEqualTo(PrisonStay.Status.RESIDENT)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier)
+    assertThat(episodes).hasSize(1)
+    with(episodes.single()) {
+      assertThat(commencedAt).isEqualTo(arrivalTime)
+      assertThat(concludedAt).isNull()
+      assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
+    }
+  }
+
+  @Test
+  fun `reorders out of order arrival before earlier sequence MRG release on same day`() {
+    val personIdentifier = personIdentifier()
+    val prison = prison()
+    val bookingId = newId()
+
+    val initialArrivalTime = LocalDateTime.of(2026, 11, 18, 18, 30)
+    val outOfOrderArrivalTime = LocalDateTime.of(2026, 11, 18, 19, 0)
+    val mrgReleaseTime = LocalDateTime.of(2026, 11, 18, 19, 1)
+
+    val series = givenSeries(
+      custodialSeries(
+        personIdentifier,
+        openedAt = initialArrivalTime,
+        legacyId = bookingId,
+      ),
+    )
+
+    givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("N", "Unconvicted Remand"),
+        destination = prison,
+        occurredAt = initialArrivalTime,
+        legacyId = "${bookingId}_1",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("L", "Licence Revokee"),
+        destination = prison,
+        occurredAt = outOfOrderArrivalTime,
+        legacyId = "${bookingId}_3",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("MRG", "Administrative Release due to Merge"),
+        origin = prison,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = mrgReleaseTime,
+        legacyId = "${bookingId}_2",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(1)
+    with(stays.single()) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(initialArrivalTime)
+      assertThat(departedAt).isNull()
+      assertThat(status).isEqualTo(PrisonStay.Status.RESIDENT)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier)
+    assertThat(episodes).hasSize(1)
+    with(episodes.single()) {
+      assertThat(commencedAt).isEqualTo(initialArrivalTime)
+      assertThat(concludedAt).isNull()
+      assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
+    }
+  }
 }

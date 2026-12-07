@@ -2715,4 +2715,100 @@ class RefreshIntervalsIntTest(
       assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
     }
   }
+
+  @Test
+  fun `handles out of order arrival and bailed release on same day and booking`() {
+    val personIdentifier = personIdentifier()
+    val prison = prison()
+    val bookingId = newId()
+
+    val admissionTime = LocalDateTime.of(2010, 9, 3, 18, 30)
+    val courtDepTime = LocalDateTime.of(2010, 9, 7, 8, 30)
+    val sameDayArrivalTime = LocalDateTime.of(2010, 9, 10, 18, 30)
+    val sameDayBailReleaseTime = LocalDateTime.of(2010, 9, 10, 18, 30)
+
+    val series = givenSeries(
+      custodialSeries(
+        personIdentifier,
+        openedAt = admissionTime,
+        legacyId = bookingId,
+      ),
+    )
+
+    val initialArrival = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("N", "Unconvicted Remand"),
+        destination = prison,
+        occurredAt = admissionTime,
+        legacyId = "${bookingId}_4",
+      ),
+    )
+    givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.COURT_APPEARANCE,
+        reason = CodedReason("DC", "Discharged to Court"),
+        origin = prison,
+        occurredAt = courtDepTime,
+        legacyId = "${bookingId}_5",
+      ),
+    )
+    val newAdmission = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.ARRIVAL,
+        journeyType = ExternalJourney.Type.ADMISSION,
+        reason = CodedReason("I", "Imprisonment Without Option"),
+        destination = prison,
+        occurredAt = sameDayArrivalTime,
+        legacyId = "${bookingId}_7",
+      ),
+    )
+    val initialRel = givenMovement(
+      externalMovement(
+        series,
+        movementType = ExternalMovement.Type.DEPARTURE,
+        journeyType = ExternalJourney.Type.RELEASE,
+        reason = CodedReason("BL", "Bailed"),
+        origin = prison,
+        destination = SimpleLocation("OUTSIDE"),
+        occurredAt = sameDayBailReleaseTime,
+        legacyId = "${bookingId}_6",
+      ),
+    )
+
+    refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
+
+    val stays = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier)
+    assertThat(stays).hasSize(2)
+    with(stays.first()) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(initialArrival.occurredAt)
+      assertThat(departedAt).isEqualTo(initialRel.occurredAt)
+      assertThat(status).isEqualTo(PrisonStay.Status.RELEASED)
+    }
+    with(stays.last()) {
+      assertThat(prisonCode).isEqualTo(prison.code)
+      assertThat(arrivedAt).isEqualTo(newAdmission.occurredAt)
+      assertThat(departedAt).isNull()
+      assertThat(status).isEqualTo(PrisonStay.Status.RESIDENT)
+    }
+
+    val episodes = episodeRepository.findAllByPersonIdentifierOrderByCommencedAtDesc(personIdentifier).reversed()
+    assertThat(episodes).hasSize(2)
+    with(episodes.first()) {
+      assertThat(commencedAt).isEqualTo(initialArrival.occurredAt)
+      assertThat(concludedAt).isEqualTo(initialRel.occurredAt)
+      assertThat(status).isEqualTo(CustodialEpisode.Status.COMPLETED)
+    }
+    with(episodes.last()) {
+      assertThat(commencedAt).isEqualTo(newAdmission.occurredAt)
+      assertThat(concludedAt).isNull()
+      assertThat(status).isEqualTo(CustodialEpisode.Status.ACTIVE)
+    }
+  }
 }

@@ -86,7 +86,10 @@ private fun DeduplicatedMovement.sharedBookingSequences(
 }
 
 internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<DeduplicatedMovement> {
-  val sorted = sortedBy { it.occurredAt }
+  val sorted = sortedWith(
+    compareBy<DeduplicatedMovement> { it.occurredAt }
+      .thenBy { movement -> movement.legacyIds.minOfOrNull { it.sequence } ?: 0 },
+  )
   if (sorted.hasStrictAlternation()) {
     return sorted
   }

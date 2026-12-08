@@ -7,7 +7,6 @@ import uk.gov.justice.digital.hmpps.personlocationapi.access.Roles
 import uk.gov.justice.digital.hmpps.personlocationapi.context.RequestContext
 import uk.gov.justice.digital.hmpps.personlocationapi.context.RequestContext.Companion.SYSTEM_USERNAME
 import uk.gov.justice.digital.hmpps.personlocationapi.integration.DataGenerator.personIdentifier
-import uk.gov.justice.digital.hmpps.personlocationapi.integration.DataGenerator.username
 import uk.gov.justice.digital.hmpps.personlocationapi.integration.IntegrationTest
 import uk.gov.justice.digital.hmpps.personlocationapi.integration.config.CustodialSeriesOperations
 import uk.gov.justice.digital.hmpps.personlocationapi.integration.config.CustodialSeriesOperationsImpl.Companion.custodialSeries

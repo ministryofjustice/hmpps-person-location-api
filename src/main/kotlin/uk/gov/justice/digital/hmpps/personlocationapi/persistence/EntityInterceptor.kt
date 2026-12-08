@@ -37,7 +37,7 @@ class EntityInterceptor : Interceptor {
         } else {
           null
         }
-      }.onEach(em::persist)
+      }.forEach(em::persist)
     }
     return super.onFlushDirty(entity, id, currentState, previousState, propertyNames, types)
   }
@@ -57,7 +57,7 @@ class EntityInterceptor : Interceptor {
         } else {
           null
         }
-      }.onEach(em::persist)
+      }.forEach(em::persist)
     }
     return super.onPersist(entity, id, state, propertyNames, types)
   }
@@ -85,7 +85,7 @@ class EntityInterceptor : Interceptor {
         } else {
           null
         }
-      }.onEach(em::persist)
+      }.forEach(em::persist)
     }
     super.onRemove(entity, id, state, propertyNames, types)
   }

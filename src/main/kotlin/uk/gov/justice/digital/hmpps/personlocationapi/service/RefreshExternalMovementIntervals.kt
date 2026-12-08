@@ -21,7 +21,7 @@ import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.Priso
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.findActiveOrAfter
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.findFromCutoffOnward
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.mergeEntities
-import uk.gov.justice.digital.hmpps.personlocationapi.persistence.normalizeForTimeline
+import uk.gov.justice.digital.hmpps.personlocationapi.persistence.orderForTimeline
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.projectIntervals
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.projectTimeline
 
@@ -88,11 +88,11 @@ class RefreshExternalMovementIntervals(
       ).minOrNull()
     }
 
-    val deduplicatedMovements = allMovements
-      .deduplicateAndPrioritize()
+    val orderedMovements = allMovements
       .filter { replayStartAt == null || !it.occurredAt.isBefore(replayStartAt) }
+      .deduplicateAndPrioritize()
+      .orderForTimeline()
 
-    val orderedMovements = deduplicatedMovements.normalizeForTimeline()
     val targetIntervals = orderedMovements.projectIntervals(effectiveCutoff)
     val targetTimeline = orderedMovements.projectTimeline()
 

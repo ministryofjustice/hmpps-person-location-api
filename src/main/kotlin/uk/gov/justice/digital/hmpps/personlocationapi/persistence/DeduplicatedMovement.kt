@@ -36,6 +36,41 @@ private fun Location?.priority(): Int = when (this) {
   null -> 5
 }
 
+internal fun List<DeduplicatedMovement>.orderForTimeline(): List<DeduplicatedMovement> {
+  val sorted = sortedWith(
+    compareBy<DeduplicatedMovement> { it.occurredAt }
+      .thenBy { movement -> movement.legacyIds.minOfOrNull { it.sequence } ?: Int.MAX_VALUE },
+  )
+
+  val ordered = sorted.toMutableList()
+  var changed = true
+  while (changed) {
+    changed = false
+    for (i in 0 until ordered.lastIndex) {
+      val current = ordered[i]
+      val next = ordered[i + 1]
+
+      if (current.isOutOfSequenceWithinSameBooking(next)) {
+        ordered[i] = next.copy(occurredAt = minOf(current.occurredAt, next.occurredAt))
+        ordered[i + 1] = current.copy(occurredAt = maxOf(current.occurredAt, next.occurredAt))
+        changed = true
+      }
+    }
+  }
+
+  return ordered
+}
+
+private fun DeduplicatedMovement.isOutOfSequenceWithinSameBooking(next: DeduplicatedMovement): Boolean {
+  val sharedBookings = sharedBookingSequences(next)
+  if (sharedBookings.isEmpty()) return false
+  if (occurredAt.toLocalDate() != next.occurredAt.toLocalDate()) return false
+
+  return sharedBookings.any { (currentSeq, nextSeq) ->
+    nextSeq.sequence < currentSeq.sequence
+  }
+}
+
 internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<DeduplicatedMovement> = this.groupBy { it.occurredAt to it.movementType }
   .map { (key, duplicates) ->
     DeduplicatedMovement(
@@ -49,32 +84,63 @@ internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<Deduplicate
       externalReference = duplicates.firstOrNull { it.scheduleReference != null }?.scheduleReference,
       legacyIds = duplicates.mapNotNull { d -> d.legacyIds?.let { BookingIdSequence(it.first, it.second) } }.toSet(),
     )
-  }.sortedWith(compareBy({ it.occurredAt }, { it.movementType != ExternalMovement.Type.ARRIVAL }))
-
-internal fun List<DeduplicatedMovement>.projectIntervals(effectiveRefreshFrom: LocalDateTime?): List<TargetInterval> = mapIndexedNotNull { idx, current ->
-  val next = getOrNull(idx + 1)
-
-  if (effectiveRefreshFrom != null && current.occurredAt.isBefore(effectiveRefreshFrom)) {
-    return@mapIndexedNotNull null
-  }
-  if (next != null && !next.occurredAt.isAfter(current.occurredAt)) {
-    return@mapIndexedNotNull null
   }
 
-  TargetInterval(
-    validFrom = current.occurredAt,
-    validTo = next?.occurredAt,
-    movementType = current.movementType,
-    origin = requireNotNull(current.origin),
-    destination = current.destination,
-    journeyType = current.journeyType,
-    reason = current.reason,
-  )
+internal fun List<DeduplicatedMovement>.projectIntervals(
+  effectiveRefreshFrom: LocalDateTime?,
+): List<TargetInterval> {
+  val rawIntervals = mapIndexedNotNull { idx, current ->
+    if (effectiveRefreshFrom != null && current.occurredAt.isBefore(effectiveRefreshFrom)) {
+      return@mapIndexedNotNull null
+    }
+
+    val nextValidTo = subList(idx + 1, size)
+      .firstOrNull { it.occurredAt.isAfter(current.occurredAt) }
+      ?.occurredAt
+
+    if (nextValidTo != null && !nextValidTo.isAfter(current.occurredAt)) {
+      return@mapIndexedNotNull null
+    }
+
+    TargetInterval(
+      validFrom = current.occurredAt,
+      validTo = nextValidTo,
+      movementType = current.movementType,
+      origin = requireNotNull(current.origin),
+      destination = current.destination,
+      journeyType = current.journeyType,
+      reason = current.reason,
+    )
+  }
+
+  return rawIntervals.sanitiseNonOverlapping()
 }
 
-internal fun List<DeduplicatedMovement>.hasStrictAlternation(): Boolean {
-  if (size <= 1) return true
-  return zipWithNext().all { (first, second) -> first.movementType != second.movementType }
+internal fun List<TargetInterval>.sanitiseNonOverlapping(): List<TargetInterval> {
+  if (isEmpty()) return emptyList()
+
+  val sorted = sortedBy { it.validFrom }.toMutableList()
+  val result = mutableListOf<TargetInterval>()
+
+  for (i in sorted.indices) {
+    val current = sorted[i]
+    val next = sorted.getOrNull(i + 1)
+
+    val boundedTo = when {
+      next == null -> current.validTo
+      current.validTo == null -> next.validFrom
+      current.validTo.isAfter(next.validFrom) -> next.validFrom
+      else -> current.validTo
+    }
+
+    if (boundedTo != null && !boundedTo.isAfter(current.validFrom)) {
+      continue
+    }
+
+    result += current.copy(validTo = boundedTo)
+  }
+
+  return result
 }
 
 private fun DeduplicatedMovement.sharedBookingSequences(
@@ -84,164 +150,6 @@ private fun DeduplicatedMovement.sharedBookingSequences(
     .filter { others -> others.bookingId == these.bookingId }
     .map { others -> these to others }
 }
-
-internal fun List<DeduplicatedMovement>.normalizeForTimeline(): List<DeduplicatedMovement> {
-  val sorted = sortedWith(
-    compareBy<DeduplicatedMovement> { it.occurredAt }
-      .thenBy { movement -> movement.legacyIds.minOfOrNull { it.sequence } ?: 0 },
-  )
-  if (sorted.hasStrictAlternation()) {
-    return sorted
-  }
-
-  val normalized = mutableListOf<DeduplicatedMovement>()
-  var activePrisonCode: String? = null
-  var sawArrivalAtDifferentPrisonSinceDeparture = false
-
-  for (movement in sorted) {
-    when (movement.movementType) {
-      ExternalMovement.Type.ARRIVAL -> {
-        val arrivalPrison = (movement.destination as? Prison)?.code
-        val previous = normalized.lastOrNull()
-
-        if (previous?.movementType == ExternalMovement.Type.ARRIVAL) {
-          val previousPrison = (previous.destination as? Prison)?.code
-          if (arrivalPrison != null && arrivalPrison == previousPrison) {
-            normalized[normalized.lastIndex] = previous.mergeWith(movement)
-            activePrisonCode = arrivalPrison
-            sawArrivalAtDifferentPrisonSinceDeparture = false
-            continue
-          }
-        }
-
-        if (arrivalPrison != null && arrivalPrison == activePrisonCode) {
-          val openArrivalIndex = normalized.indexOfLast {
-            it.movementType == ExternalMovement.Type.ARRIVAL &&
-              (it.destination as? Prison)?.code == arrivalPrison
-          }
-          val hasDepartureAfterOpenArrival = openArrivalIndex >= 0 &&
-            (openArrivalIndex + 1 until normalized.size).any {
-              normalized[it].movementType == ExternalMovement.Type.DEPARTURE
-            }
-
-          if (openArrivalIndex >= 0 && !hasDepartureAfterOpenArrival) {
-            normalized[openArrivalIndex] = normalized[openArrivalIndex].mergeWith(movement)
-            sawArrivalAtDifferentPrisonSinceDeparture = false
-            continue
-          }
-        }
-
-        if (arrivalPrison != null && activePrisonCode != null && arrivalPrison != activePrisonCode) {
-          sawArrivalAtDifferentPrisonSinceDeparture = true
-        }
-
-        activePrisonCode = arrivalPrison
-        normalized += movement
-      }
-
-      ExternalMovement.Type.DEPARTURE -> {
-        val departurePrison = (movement.origin as? Prison)?.code
-        val lastDepartureIndex = normalized.indexOfLast {
-          it.movementType == ExternalMovement.Type.DEPARTURE &&
-            (it.origin as? Prison)?.code == departurePrison
-        }
-
-        if (
-          departurePrison != null &&
-          lastDepartureIndex >= 0 &&
-          !sawArrivalAtDifferentPrisonSinceDeparture
-        ) {
-          val earlierDeparture = normalized[lastDepartureIndex]
-          val hasArrivalBetween = (lastDepartureIndex + 1 until normalized.size).any { idx ->
-            normalized[idx].movementType == ExternalMovement.Type.ARRIVAL
-          }
-
-          val keepBothForUalThenRelease =
-            earlierDeparture.reason.isUal() && !movement.reason.isUal()
-
-          val canCollapseReleases =
-            !hasArrivalBetween &&
-              !keepBothForUalThenRelease &&
-              earlierDeparture.journeyType == ExternalJourney.Type.RELEASE &&
-              movement.journeyType == ExternalJourney.Type.RELEASE &&
-              earlierDeparture.occurredAt.toLocalDate() == movement.occurredAt.toLocalDate()
-
-          if (canCollapseReleases) {
-            normalized[lastDepartureIndex] = movement.mergeWith(earlierDeparture)
-            if (departurePrison == activePrisonCode) {
-              activePrisonCode = null
-            }
-            continue
-          }
-        }
-
-        val hasPrecedingArrival = normalized.any { it.movementType == ExternalMovement.Type.ARRIVAL }
-        if (!hasPrecedingArrival) {
-          normalized += movement
-          continue
-        }
-
-        if (departurePrison != null && departurePrison == activePrisonCode) {
-          activePrisonCode = null
-        }
-        sawArrivalAtDifferentPrisonSinceDeparture = false
-        normalized += movement
-      }
-    }
-  }
-
-  val reordered = normalized.toMutableList()
-  for (i in 0 until reordered.size - 1) {
-    val first = reordered[i]
-    val second = reordered[i + 1]
-
-    val sharedPairs = first.sharedBookingSequences(second)
-    val isOutOfOrderArrivalBeforeEarlierSeqRelease =
-      first.movementType == ExternalMovement.Type.ARRIVAL &&
-        second.movementType == ExternalMovement.Type.DEPARTURE &&
-        second.journeyType == ExternalJourney.Type.RELEASE &&
-        first.occurredAt.toLocalDate() == second.occurredAt.toLocalDate() &&
-        sharedPairs.any { (arrivalSeq, releaseSeq) -> releaseSeq.sequence < arrivalSeq.sequence }
-
-    if (isOutOfOrderArrivalBeforeEarlierSeqRelease) {
-      reordered[i] = second
-      reordered[i + 1] = first
-      continue
-    }
-
-    val isReleaseThenTrailingArrival =
-      first.movementType == ExternalMovement.Type.DEPARTURE &&
-        first.journeyType == ExternalJourney.Type.RELEASE &&
-        !first.reason.isForMerge() &&
-        first.origin is Prison &&
-        second.movementType == ExternalMovement.Type.ARRIVAL &&
-        i + 1 == reordered.lastIndex &&
-        first.occurredAt.toLocalDate() == second.occurredAt.toLocalDate() &&
-        first.legacyIds.any { these -> second.legacyIds.any { others -> others.bookingId == these.bookingId } } &&
-        reordered.subList(0, i).any { earlier ->
-          earlier.movementType == ExternalMovement.Type.DEPARTURE &&
-            earlier.journeyType == ExternalJourney.Type.RELEASE &&
-            earlier.legacyIds.any { these -> first.legacyIds.any { others -> others.bookingId == these.bookingId } }
-        }
-
-    if (isReleaseThenTrailingArrival) {
-      reordered[i] = second.copy(occurredAt = first.occurredAt)
-      reordered[i + 1] = first.copy(occurredAt = second.occurredAt)
-    }
-  }
-
-  return reordered
-}
-
-private fun MovementReason.isUal(): Boolean = this is CodedReason && isAbscondedOrEscaped()
-
-private fun DeduplicatedMovement.mergeWith(other: DeduplicatedMovement): DeduplicatedMovement = copy(
-  journeyType = maxOf(journeyType, other.journeyType, compareBy { it.ordinal }),
-  destination = destination ?: other.destination,
-  origin = origin ?: other.origin,
-  externalReference = externalReference ?: other.externalReference,
-  legacyIds = legacyIds + other.legacyIds,
-)
 
 internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
   val episodes = mutableListOf<TargetEpisode>()

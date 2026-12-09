@@ -186,7 +186,7 @@ internal fun List<DeduplicatedMovement>.projectTimeline(): ProjectedTimeline {
             hasOtherOpenBooking -> false
 
             reason.isForMerge() -> {
-              !hadOtherOpenBooking &&
+              (!hadOtherOpenBooking || origin?.isRealPrison() == false) &&
                 index == lastIndex &&
                 legacyBookingIds.isNotEmpty() &&
                 currentEpisode != null &&

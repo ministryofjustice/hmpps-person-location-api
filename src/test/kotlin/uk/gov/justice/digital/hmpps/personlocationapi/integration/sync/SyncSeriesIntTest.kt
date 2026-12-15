@@ -1,8 +1,10 @@
 package uk.gov.justice.digital.hmpps.personlocationapi.integration.sync
 
+import org.assertj.core.api.Assertions.assertThat
 import org.hibernate.envers.RevisionType
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.http.HttpStatus
 import uk.gov.justice.digital.hmpps.personlocationapi.access.Roles
 import uk.gov.justice.digital.hmpps.personlocationapi.context.RequestContext
 import uk.gov.justice.digital.hmpps.personlocationapi.context.RequestContext.Companion.SYSTEM_USERNAME
@@ -38,6 +40,14 @@ class SyncSeriesIntTest(
   }
 
   @Test
+  fun `409 conflict if person identifier does not match`() {
+    val existing = givenSeries(custodialSeries())
+    val request = syncSeriesRequest(request = syncSeries(dpsId = existing.id))
+    val res = sendSeries(personIdentifier(), request).errorResponse(HttpStatus.CONFLICT)
+    assertThat(res.developerMessage).isEqualTo("Person identifier mismatch")
+  }
+
+  @Test
   fun `200 ok can create a new custodial series`() {
     val request = syncSeriesRequest()
     val res = sendSeries(personIdentifier(), request).successResponse<ReferenceId>()
@@ -54,7 +64,7 @@ class SyncSeriesIntTest(
   fun `200 ok can update an existing custodial series`() {
     val existing = givenSeries(custodialSeries())
     val request = syncSeriesRequest(request = syncSeries(dpsId = existing.id))
-    val res = sendSeries(personIdentifier(), request).successResponse<ReferenceId>()
+    val res = sendSeries(existing.personIdentifier, request).successResponse<ReferenceId>()
 
     val saved = requireNotNull(findSeries(res.dpsId))
     saved verifyAgainst request.custodialSeries

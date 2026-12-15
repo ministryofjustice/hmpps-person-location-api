@@ -1,5 +1,6 @@
 package uk.gov.justice.digital.hmpps.personlocationapi.sync.internal
 
+import uk.gov.justice.digital.hmpps.personlocationapi.exception.ConflictException
 import uk.gov.justice.digital.hmpps.personlocationapi.model.action.movement.ApplyDestination
 import uk.gov.justice.digital.hmpps.personlocationapi.model.action.movement.ApplyJourneyDetails
 import uk.gov.justice.digital.hmpps.personlocationapi.model.action.movement.ApplyNotes
@@ -29,7 +30,9 @@ fun CustodialSeries.asEntity(personIdentifier: String) = SeriesEntity(
 )
 
 fun SeriesEntity.updateFrom(personIdentifier: String, request: CustodialSeries) = apply {
-  applyPerson(personIdentifier)
+  if (this.personIdentifier != personIdentifier) {
+    throw ConflictException("Person identifier mismatch")
+  }
   applySeries(
     request.isActive,
     when (request.status) {

@@ -29,7 +29,7 @@ data class ReconciliationPrisonerStatus(
   val transferring: Boolean,
 ) {
   val expectedLegacyInOut: String = when {
-    transferring -> "TRN"
+    inCustody && transferring -> "TRN"
     inCustody && !temporarilyAbsent -> "IN"
     else -> "OUT"
   }

@@ -52,5 +52,6 @@ data class CodedReason(val code: String, override val description: String) : Mov
 @Schema(description = "More complex hierarchies of reference data such as TAP", name = HIERARCHICAL_REASON)
 data class HierarchicalReason(
   val hierarchy: List<CodedReason>,
-  override val description: String = hierarchy.joinToString(" > ") { it.description },
-) : MovementReason
+) : MovementReason {
+  override val description: String = hierarchy.joinToString(" > ") { it.description }
+}

@@ -13,6 +13,7 @@ import uk.gov.justice.digital.hmpps.personlocationapi.persistence.ExternalMoveme
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialEpisodeRepository
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialSeriesRepository
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.HmppsDomainEventRepository
+import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.PrisonStayRepository
 import uk.gov.justice.digital.hmpps.personlocationapi.service.RefreshExternalMovementIntervals
 
 @TestConfiguration
@@ -22,6 +23,7 @@ class TestConfig(
   private val seriesRepository: CustodialSeriesRepository,
   private val movementRepository: ExternalMovementRepository,
   private val episodeRepository: CustodialEpisodeRepository,
+  private val stayRepository: PrisonStayRepository,
 ) {
   @Bean
   fun resyncCallBackEventListener(refresh: RefreshExternalMovementIntervals): ServeEventListener = object : ServeEventListener {
@@ -48,4 +50,7 @@ class TestConfig(
 
   @Bean
   fun custodialEpisodeOperations() = CustodialEpisodeOperationsImpl(episodeRepository)
+
+  @Bean
+  fun prisonStayOperations() = PrisonStayOperationsImpl(stayRepository)
 }

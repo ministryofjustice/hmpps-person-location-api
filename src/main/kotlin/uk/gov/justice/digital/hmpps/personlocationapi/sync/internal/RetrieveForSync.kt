@@ -3,7 +3,6 @@ package uk.gov.justice.digital.hmpps.personlocationapi.sync.internal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.ExternalMovementRepository
-import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialEpisode
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialEpisodeRepository
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialSeries
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.entities.CustodialSeriesRepository
@@ -38,7 +37,7 @@ class RetrieveForSync(
     val latestStay = stayRepository.findMostRecentFor(personIdentifier)
     val latestJourney = journeyRepository.findMostRecentFor(personIdentifier)
     val status = ReconciliationPrisonerStatus(
-      latestPeriod?.status in listOf(CustodialEpisode.Status.ACTIVE, CustodialEpisode.Status.TEMPORARY_ABSENCE),
+      latestPeriod?.isInCustody() ?: false,
       latestStay?.takeIf { it.status in listOf(PrisonStay.Status.RESIDENT, PrisonStay.Status.IN_TRANSIT_EXTERNAL) }?.prisonCode,
       latestJourney?.status == ExternalJourney.Status.IN_TRANSIT,
       latestStay?.status == PrisonStay.Status.TRANSFERRED_OUT || (latestJourney?.type == ExternalJourney.Type.TRANSFER && latestJourney.status == ExternalJourney.Status.IN_TRANSIT),

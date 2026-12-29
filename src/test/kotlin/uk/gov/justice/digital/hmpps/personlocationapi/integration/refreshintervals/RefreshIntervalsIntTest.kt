@@ -297,7 +297,7 @@ class RefreshIntervalsIntTest(
 
     refresh.execute(RefreshPersonMovementIntervals(personIdentifier))
 
-    val validateStays = {
+    val validateStays: () -> Unit = {
       val stay = stayRepository.findAllByPersonIdentifierOrderByArrivedAtAsc(personIdentifier).single()
       assertThat(stay.arrivedAt).isEqualTo(admission.occurredAt)
       assertThat(stay.departedAt).isEqualTo(rel.occurredAt)

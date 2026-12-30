@@ -158,7 +158,9 @@ interface PrisonStayRepository : JpaRepository<PrisonStay, UUID> {
       
       select ej.person_identifier,
              ej.concluded_at,
-             'RETURN'
+             case when ej.type = 'COURT_APPEARANCE' then 'COURT_RETURN'
+                  when ej.type = 'TEMPORARY_ABSENCE' then 'TAP_RETURN'
+                  else 'RETURN' end
       from external_journey ej
       where ej.destination_prison_code = :prisonCode
         and ej.concluded_at >= cast(:date as timestamp)

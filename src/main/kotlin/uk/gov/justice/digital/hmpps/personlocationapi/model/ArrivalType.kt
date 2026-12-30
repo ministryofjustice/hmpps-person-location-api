@@ -2,6 +2,8 @@ package uk.gov.justice.digital.hmpps.personlocationapi.model
 
 enum class ArrivalType {
   ADMISSION,
-  RETURN,
   TRANSFER,
+  COURT_RETURN,
+  TAP_RETURN,
+  RETURN,
 }

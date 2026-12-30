@@ -17,7 +17,7 @@ class RetrieveLocationStatus(
   fun forPerson(personIdentifier: String): PersonLocationStatus {
     val currentEpisode = episodeRepository.findMostRecentFor(personIdentifier).firstOrNull()
     val personInCustody = currentEpisode?.isInCustody() ?: false
-    val stay = stayRepository.findMostRecentFor(personIdentifier)?.takeIf { personInCustody }
+    val stay = if (personInCustody) stayRepository.findMostRecentFor(personIdentifier) else null
     return PersonLocationStatus(
       personInCustody,
       stay?.status in listOf(PrisonStay.Status.IN_TRANSIT_EXTERNAL, PrisonStay.Status.TRANSFERRED_OUT),

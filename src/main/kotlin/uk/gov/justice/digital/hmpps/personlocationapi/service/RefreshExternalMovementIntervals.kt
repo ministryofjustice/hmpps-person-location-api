@@ -94,15 +94,15 @@ class RefreshExternalMovementIntervals(
       .orderForTimeline()
 
     val targetIntervals = orderedMovements.projectIntervals(effectiveCutoff)
-    val targetTimeline = orderedMovements.projectTimeline()
+    (val episodes, val stays, val journeys) = orderedMovements.projectTimeline()
 
-    val activeTargetEpisodes = targetTimeline.episodes.filter {
+    val activeTargetEpisodes = episodes.filter {
       effectiveCutoff == null || it.concludedAt == null || !it.concludedAt!!.isBefore(effectiveCutoff)
     }
-    val activeTargetStays = targetTimeline.stays.filter {
+    val activeTargetStays = stays.filter {
       effectiveCutoff == null || it.departedAt == null || !it.departedAt!!.isBefore(effectiveCutoff)
     }
-    val activeTargetJourneys = targetTimeline.journeys.filter {
+    val activeTargetJourneys = journeys.filter {
       effectiveCutoff == null || it.concludedAt == null || !it.concludedAt!!.isBefore(effectiveCutoff)
     }
 

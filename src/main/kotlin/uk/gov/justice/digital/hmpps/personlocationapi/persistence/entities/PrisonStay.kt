@@ -194,5 +194,4 @@ interface Arrival {
   val personIdentifier: String
   val arrivedAt: LocalDateTime
   val category: String
-  val prevPrisonCode: String
 }

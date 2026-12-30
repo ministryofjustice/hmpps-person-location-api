@@ -15,6 +15,7 @@ import uk.gov.justice.digital.hmpps.personlocationapi.persistence.IdGenerator.ne
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.Identifiable
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.TargetStay
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.MovementReason
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
 
@@ -115,6 +116,58 @@ interface PrisonStayRepository : JpaRepository<PrisonStay, UUID> {
     nativeQuery = true,
   )
   fun findAllByPersonIdentifierWithReasons(personIdentifier: String): List<StayWithReasons>
+
+  @Query(
+    """
+      with stays_on_date as (select ps.person_identifier,
+                              ps.prison_code,
+                              ps.arrived_at,
+                              ps.departed_at,
+                              ce.period as episode_period
+                       from prison_stay ps
+                                join custodial_episode ce
+                                     on ce.person_identifier = ps.person_identifier and ce.period @> ps.arrived_at
+                       where ps.prison_code = :prisonCode
+                         and ps.arrived_at >= cast(:date as timestamp)
+                         and ps.arrived_at < cast(:date as timestamp) + interval '1 day'),
+           classified_stays as (select s.person_identifier,
+                                       s.arrived_at,
+                                       case
+                                           when prev.prison_code is not null
+                                               and prev.prison_code <> s.prison_code then 'TRANSFER'
+                                           when prev.prison_code is not null
+                                               and prev.prison_code = s.prison_code then 'RETURN'
+                                           else 'ADMISSION'
+                                           end as category
+                                from stays_on_date s
+                                         left join lateral (
+                                    select ps_prev.prison_code
+                                    from prison_stay ps_prev
+                                    where ps_prev.person_identifier = s.person_identifier
+                                      and ps_prev.arrived_at < s.arrived_at
+                                      and ps_prev.arrived_at >= lower(s.episode_period)
+                                    order by ps_prev.arrived_at desc, ps_prev.departed_at desc nulls last
+                                    limit 1
+                                    ) prev on true)
+      select person_identifier,
+             arrived_at,
+             category
+      from classified_stays
+      
+      union
+      
+      select ej.person_identifier,
+             ej.concluded_at,
+             'RETURN'
+      from external_journey ej
+      where ej.destination_prison_code = :prisonCode
+        and ej.concluded_at >= cast(:date as timestamp)
+        and ej.concluded_at < cast(:date as timestamp) + interval '1 day'
+        and ej.destination_prison_code = ej.origin_prison_code;
+    """,
+    nativeQuery = true,
+  )
+  fun findArrivalsOn(prisonCode: String, date: LocalDate): List<Arrival>
 }
 
 fun PrisonStayRepository.findActiveOrAfter(personIdentifier: String, cutoff: LocalDateTime?) = cutoff?.let {
@@ -133,4 +186,11 @@ interface StayWithReasons {
 
   @get:Value("#{@jacksonJsonMapper.readValue(target.departedReason, T(uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.MovementReason))}")
   val departedReason: MovementReason?
+}
+
+interface Arrival {
+  val personIdentifier: String
+  val arrivedAt: LocalDateTime
+  val category: String
+  val prevPrisonCode: String
 }

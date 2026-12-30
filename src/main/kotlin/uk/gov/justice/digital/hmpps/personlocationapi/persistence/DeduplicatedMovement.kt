@@ -13,6 +13,7 @@ import uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.Movemen
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.Prison
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.SimpleLocation
 import uk.gov.justice.digital.hmpps.personlocationapi.persistence.values.externalreference.ExternalReference
+import java.lang.classfile.Attributes.code
 import java.time.LocalDateTime
 
 data class DeduplicatedMovement(
@@ -32,8 +33,16 @@ private fun Location?.priority(): Int = when (this) {
   is Prison -> 1
   is Court -> 2
   is Hospital -> 3
+  is SimpleLocation if (description == "UNKNOWN" || description == "OUTSIDE") -> 5
   is SimpleLocation -> 4
-  null -> 5
+  null -> 6
+}
+
+private fun MovementReason.priority(): Int = when {
+  this is HierarchicalReason -> 0
+  this is CodedReason && code == "NOTR" -> 2
+  this is CodedReason && code == "R" -> 3
+  else -> 1
 }
 
 internal fun List<DeduplicatedMovement>.orderForTimeline(): List<DeduplicatedMovement> {
@@ -64,8 +73,7 @@ internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<Deduplicate
       journeyType = duplicates.maxBy { it.journeyType.ordinal }.journeyType,
       origin = duplicates.map { it.origin }.minByOrNull { it.priority() },
       destination = duplicates.map { it.destination }.minByOrNull { it.priority() },
-      reason = duplicates.map { it.reason }.distinct()
-        .let { if (it.size > 1) HierarchicalReason(it.filterIsInstance<CodedReason>()) else it.single() },
+      reason = duplicates.map { it.reason }.distinct().minBy { it.priority() },
       externalReference = duplicates.firstOrNull { it.scheduleReference != null }?.scheduleReference,
       legacyIds = duplicates.mapNotNull { d -> d.legacyIds?.let { BookingIdSequence(it.first, it.second) } }.toSet(),
     )
@@ -74,27 +82,27 @@ internal fun List<ExternalMovement>.deduplicateAndPrioritize(): List<Deduplicate
 internal fun List<DeduplicatedMovement>.projectIntervals(
   effectiveRefreshFrom: LocalDateTime?,
 ): List<TargetInterval> {
-  val rawIntervals = mapIndexedNotNull { idx, current ->
-    if (effectiveRefreshFrom != null && current.occurredAt.isBefore(effectiveRefreshFrom)) {
+  val rawIntervals = mapIndexedNotNull { idx, (val occurredAt, val movementType, val journeyType, val origin, val destination, val reason) ->
+    if (effectiveRefreshFrom != null && occurredAt.isBefore(effectiveRefreshFrom)) {
       return@mapIndexedNotNull null
     }
 
     val nextValidTo = subList(idx + 1, size)
-      .firstOrNull { it.occurredAt.isAfter(current.occurredAt) }
+      .firstOrNull { it.occurredAt.isAfter(occurredAt) }
       ?.occurredAt
 
-    if (nextValidTo != null && !nextValidTo.isAfter(current.occurredAt)) {
+    if (nextValidTo != null && !nextValidTo.isAfter(occurredAt)) {
       return@mapIndexedNotNull null
     }
 
     TargetInterval(
-      validFrom = current.occurredAt,
+      validFrom = occurredAt,
       validTo = nextValidTo,
-      movementType = current.movementType,
-      origin = requireNotNull(current.origin),
-      destination = current.destination,
-      journeyType = current.journeyType,
-      reason = current.reason,
+      movementType = movementType,
+      origin = requireNotNull(origin),
+      destination = destination,
+      journeyType = journeyType,
+      reason = reason,
     )
   }
 

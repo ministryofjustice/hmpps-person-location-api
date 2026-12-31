@@ -15,15 +15,15 @@ import org.springframework.web.bind.annotation.RestController
 import uk.gov.justice.digital.hmpps.personlocationapi.access.Roles
 import uk.gov.justice.digital.hmpps.personlocationapi.config.OpenApiTags.INTEGRATIONS
 import uk.gov.justice.digital.hmpps.personlocationapi.model.PrisonArrivals
-import uk.gov.justice.digital.hmpps.personlocationapi.service.RetrieveArrivals
+import uk.gov.justice.digital.hmpps.personlocationapi.model.PrisonDepartures
+import uk.gov.justice.digital.hmpps.personlocationapi.service.RetrieveArrivalsAndDepartures
 import uk.gov.justice.hmpps.kotlin.common.ErrorResponse
 import java.time.LocalDate
 
 @Tag(name = INTEGRATIONS)
 @RestController
 @RequestMapping("/integrations/prisons/{prisonCode}")
-@PreAuthorize("hasRole('${Roles.PRISON_ARRIVALS_RO}')")
-class PrisonController(private val retrieveArrivals: RetrieveArrivals) {
+class PrisonController(private val retrieve: RetrieveArrivalsAndDepartures) {
   @Operation(summary = "Retrieves arrivals for a given prison for a given day.")
   @ApiResponses(
     value = [
@@ -45,5 +45,30 @@ class PrisonController(private val retrieveArrivals: RetrieveArrivals) {
     ],
   )
   @GetMapping("/arrivals")
-  fun getArrivalsFor(@PathVariable prisonCode: String, @RequestParam date: LocalDate?): PrisonArrivals = retrieveArrivals.retrieveFor(prisonCode, date ?: LocalDate.now())
+  @PreAuthorize("hasRole('${Roles.PRISON_ARRIVALS_RO}')")
+  fun getArrivalsFor(@PathVariable prisonCode: String, @RequestParam date: LocalDate?): PrisonArrivals = retrieve.arrivals(prisonCode, date ?: LocalDate.now())
+
+  @Operation(summary = "Retrieves departures for a given prison for a given day.")
+  @ApiResponses(
+    value = [
+      ApiResponse(
+        responseCode = "401",
+        description = "Unauthorised, requires a valid Oauth2 token.",
+        content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+      ),
+      ApiResponse(
+        responseCode = "403",
+        description = "Forbidden, requires an appropriate role.",
+        content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+      ),
+      ApiResponse(
+        responseCode = "200",
+        description = "An object representing the people who have departed for a given day",
+        content = [Content(schema = Schema(implementation = PrisonDepartures::class))],
+      ),
+    ],
+  )
+  @GetMapping("/departures")
+  @PreAuthorize("hasRole('${Roles.PRISON_DEPARTURES_RO}')")
+  fun getDeparturesFor(@PathVariable prisonCode: String, @RequestParam date: LocalDate?): PrisonDepartures = retrieve.departures(prisonCode, date ?: LocalDate.now())
 }

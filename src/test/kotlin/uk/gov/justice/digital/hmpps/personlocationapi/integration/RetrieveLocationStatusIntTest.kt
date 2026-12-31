@@ -102,7 +102,8 @@ class RetrieveLocationStatusIntTest(
 
     val res = retrieveLocationStatus(episode.personIdentifier).successResponse<PersonLocationStatus>()
     with(res) {
-      assertThat(inCustody).isTrue
+      assertThat(isUnlawfullyAtLarge).isTrue
+      assertThat(inCustody).isFalse
       assertThat(temporarilyAbsent).isFalse
       assertThat(responsiblePrison).isEqualTo(PersonLocationPrison(stay.prisonCode, stay.arrivedAt))
     }

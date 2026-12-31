@@ -59,7 +59,7 @@ final class CustodialEpisode(
     status = target.status
   }
 
-  fun isInCustody(): Boolean = status == Status.ACTIVE || status == Status.TEMPORARY_ABSENCE || status == Status.UNLAWFULLY_AT_LARGE
+  fun isInCustody(): Boolean = status == Status.ACTIVE || status == Status.TEMPORARY_ABSENCE
 
   enum class Status { ACTIVE, TEMPORARY_ABSENCE, COMPLETED, UNLAWFULLY_AT_LARGE, DECEASED }
 }

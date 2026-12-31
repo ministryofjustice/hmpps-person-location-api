@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import uk.gov.justice.digital.hmpps.personlocationapi.access.Roles
 import uk.gov.justice.digital.hmpps.personlocationapi.config.OpenApiTags.INTEGRATIONS
+import uk.gov.justice.digital.hmpps.personlocationapi.model.ArrivalDepartureCounts
 import uk.gov.justice.digital.hmpps.personlocationapi.model.PrisonArrivals
 import uk.gov.justice.digital.hmpps.personlocationapi.model.PrisonDepartures
 import uk.gov.justice.digital.hmpps.personlocationapi.service.RetrieveArrivalsAndDepartures
@@ -71,4 +72,28 @@ class PrisonController(private val retrieve: RetrieveArrivalsAndDepartures) {
   @GetMapping("/departures")
   @PreAuthorize("hasRole('${Roles.PRISON_DEPARTURES_RO}')")
   fun getDeparturesFor(@PathVariable prisonCode: String, @RequestParam date: LocalDate?): PrisonDepartures = retrieve.departures(prisonCode, date ?: LocalDate.now())
+
+  @Operation(summary = "Retrieves count of arrivals and departures and those en-route at the time of the call.")
+  @ApiResponses(
+    value = [
+      ApiResponse(
+        responseCode = "401",
+        description = "Unauthorised, requires a valid Oauth2 token.",
+        content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+      ),
+      ApiResponse(
+        responseCode = "403",
+        description = "Forbidden, requires an appropriate role.",
+        content = [Content(schema = Schema(implementation = ErrorResponse::class))],
+      ),
+      ApiResponse(
+        responseCode = "200",
+        description = "The counts of arrivals, departures and those en-route.",
+        content = [Content(schema = Schema(implementation = ArrivalDepartureCounts::class))],
+      ),
+    ],
+  )
+  @GetMapping("/arrival-departure-counts")
+  @PreAuthorize("hasAnyRole('${Roles.PRISON_ARRIVALS_RO}', '${Roles.PRISON_DEPARTURES_RO}')")
+  fun getCurrentCounts(@PathVariable prisonCode: String): ArrivalDepartureCounts = retrieve.currentCounts(prisonCode)
 }

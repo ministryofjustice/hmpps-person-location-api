@@ -221,14 +221,6 @@ interface StayWithReasons {
   val departedReason: MovementReason?
 }
 
-interface Arrival {
-  val personIdentifier: String
-  val arrivedAt: LocalDateTime
-  val category: String
-}
+data class Arrival(val personIdentifier: String, val arrivedAt: LocalDateTime, val category: String)
 
-interface Departure {
-  val personIdentifier: String
-  val departedAt: LocalDateTime
-  val category: String
-}
+data class Departure(val personIdentifier: String, val departedAt: LocalDateTime, val category: String)

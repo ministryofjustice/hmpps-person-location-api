@@ -44,6 +44,7 @@ class RetrieveLocationStatusIntTest(
     with(res) {
       assertThat(inCustody).isFalse
       assertThat(temporarilyAbsent).isFalse
+      assertThat(isUnlawfullyAtLarge).isFalse
       assertThat(responsiblePrison).isNull()
     }
   }
@@ -59,6 +60,7 @@ class RetrieveLocationStatusIntTest(
     with(res) {
       assertThat(inCustody).isFalse
       assertThat(temporarilyAbsent).isFalse
+      assertThat(isUnlawfullyAtLarge).isFalse
       assertThat(responsiblePrison).isNull()
     }
   }
@@ -73,6 +75,7 @@ class RetrieveLocationStatusIntTest(
     val res = retrieveLocationStatus(episode.personIdentifier).successResponse<PersonLocationStatus>()
     with(res) {
       assertThat(inCustody).isTrue
+      assertThat(isUnlawfullyAtLarge).isFalse
       assertThat(temporarilyAbsent).isFalse
       assertThat(responsiblePrison).isEqualTo(PersonLocationPrison(stay.prisonCode, stay.arrivedAt))
     }
@@ -89,6 +92,7 @@ class RetrieveLocationStatusIntTest(
     with(res) {
       assertThat(inCustody).isTrue
       assertThat(temporarilyAbsent).isTrue
+      assertThat(isUnlawfullyAtLarge).isFalse
       assertThat(responsiblePrison).isEqualTo(PersonLocationPrison(stay.prisonCode, stay.arrivedAt))
     }
   }

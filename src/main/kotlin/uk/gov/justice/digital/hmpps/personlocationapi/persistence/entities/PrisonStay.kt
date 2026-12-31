@@ -170,6 +170,37 @@ interface PrisonStayRepository : JpaRepository<PrisonStay, UUID> {
     nativeQuery = true,
   )
   fun findArrivalsOn(prisonCode: String, date: LocalDate): List<Arrival>
+
+  @Query(
+    """
+        select ps.person_identifier,
+               ps.departed_at,
+               case
+                   when ps.status = 'TRANSFERRED_OUT' then 'TRANSFER'
+                   else 'RELEASE'
+                   end as category
+        from prison_stay ps
+        where ps.prison_code = :prisonCode
+          and ps.departed_at >= cast(:date as timestamp)
+          and ps.departed_at < cast(:date as timestamp) + interval '1 day'
+        
+        union all
+        
+        select ej.person_identifier,
+               ej.commenced_at,
+               case
+                   when ej.type = 'COURT_APPEARANCE' then 'COURT_DEPARTURE'
+                   when ej.type = 'TEMPORARY_ABSENCE' then 'TAP_DEPARTURE'
+                   end as category
+        from external_journey ej
+        where ej.origin_prison_code = :prisonCode
+          and ej.type in ('COURT_APPEARANCE', 'TEMPORARY_ABSENCE')
+          and ej.commenced_at >= cast(:date as timestamp)
+          and ej.commenced_at < cast(:date as timestamp) + interval '1 day';
+    """,
+    nativeQuery = true,
+  )
+  fun findDeparturesOn(prisonCode: String, date: LocalDate): List<Departure>
 }
 
 fun PrisonStayRepository.findActiveOrAfter(personIdentifier: String, cutoff: LocalDateTime?) = cutoff?.let {
@@ -193,5 +224,11 @@ interface StayWithReasons {
 interface Arrival {
   val personIdentifier: String
   val arrivedAt: LocalDateTime
+  val category: String
+}
+
+interface Departure {
+  val personIdentifier: String
+  val departedAt: LocalDateTime
   val category: String
 }

@@ -4,6 +4,7 @@ import java.time.LocalDateTime
 
 data class PersonLocationStatus(
   val inCustody: Boolean,
+  val isUnlawfullyAtLarge: Boolean,
   val temporarilyAbsent: Boolean,
   val responsiblePrison: PersonLocationPrison?,
 )

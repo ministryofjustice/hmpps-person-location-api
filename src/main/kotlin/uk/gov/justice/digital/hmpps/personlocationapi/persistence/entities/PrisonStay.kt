@@ -183,6 +183,12 @@ interface PrisonStayRepository : JpaRepository<PrisonStay, UUID> {
         where ps.prison_code = :prisonCode
           and ps.departed_at >= cast(:date as timestamp)
           and ps.departed_at < cast(:date as timestamp) + interval '1 day'
+          and not exists (select 1
+                  from external_journey ej
+                  where ej.person_identifier = ps.person_identifier
+                    and ej.origin_prison_code = ps.prison_code
+                    and ej.type in ('COURT_APPEARANCE', 'TEMPORARY_ABSENCE')
+                    and ps.departed_at = ej.concluded_at)
         
         union all
         
@@ -221,14 +227,6 @@ interface StayWithReasons {
   val departedReason: MovementReason?
 }
 
-interface Arrival {
-  val personIdentifier: String
-  val arrivedAt: LocalDateTime
-  val category: String
-}
+data class Arrival(val personIdentifier: String, val arrivedAt: LocalDateTime, val category: String)
 
-interface Departure {
-  val personIdentifier: String
-  val departedAt: LocalDateTime
-  val category: String
-}
+data class Departure(val personIdentifier: String, val departedAt: LocalDateTime, val category: String)

@@ -116,8 +116,19 @@ interface ExternalJourneyRepository : JpaRepository<ExternalJourney, UUID> {
   """,
   )
   fun findMostRecentFor(personIdentifier: String): ExternalJourney?
+
+  @Query(
+    """
+      select ej.personIdentifier as personIdentifier, ej.commencedAt as commencedAt, ej.origin as origin from ExternalJourney ej
+      where ej.destination = :prisonCode
+      and ej.status = 'IN_TRANSIT'
+    """,
+  )
+  fun findEnRouteTo(prisonCode: String): List<EnRoute>
 }
 
 fun ExternalJourneyRepository.findActiveOrAfter(personIdentifier: String, cutoff: LocalDateTime?) = cutoff?.let {
   findActiveOrAfterCutoff(personIdentifier, it)
 } ?: findAllByPersonIdentifierOrderByCommencedAtAsc(personIdentifier)
+
+data class EnRoute(val personIdentifier: String, val commencedAt: LocalDateTime, val origin: String)

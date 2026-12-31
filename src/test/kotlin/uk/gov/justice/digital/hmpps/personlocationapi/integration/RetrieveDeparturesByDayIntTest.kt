@@ -94,9 +94,9 @@ class RetrieveDeparturesByDayIntTest(
       externalJourney(
         type = ExternalJourney.Type.COURT_APPEARANCE,
         origin = prisonCode,
-        destination = null,
+        destination = prisonCode,
         commencedAt = date.atTime(10, 0),
-        concludedAt = null,
+        concludedAt = date.atTime(14, 0),
       ),
     )
 
